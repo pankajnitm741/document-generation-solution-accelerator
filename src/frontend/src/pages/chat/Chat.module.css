@@ -166,7 +166,7 @@
   width: 40px;
   height: 40px;
   left: 7px;
-  top: 13px;
+  top: 158px;
   color: #ffffff;
   border-radius: 50%;
   z-index: 1;
@@ -202,6 +202,27 @@
   color: #ffffff;
   border-radius: 4px;
   z-index: 1;
+}
+
+.documentUploadIcon {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  position: absolute;
+  width: 40px;
+  height: 40px;
+  left: 7px;
+  top: 112px;
+  color: #ffffff;
+  border-radius: 4px;
+  z-index: 1;
+  transition: all 0.2s ease;
+}
+
+.documentUploadIcon:hover {
+  transform: scale(1.05);
 }
 
 .generateDocumentIcon {

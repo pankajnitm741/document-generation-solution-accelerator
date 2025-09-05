@@ -39,8 +39,8 @@ param AZURE_LOCATION string = ''
   azd: {
     type: 'location'
     usageName: [
-      'OpenAI.GlobalStandard.gpt4.1,150'
-      'OpenAI.GlobalStandard.text-embedding-ada-002,80'
+      'OpenAI.GlobalStandard.gpt-4o,30'
+      'OpenAI.GlobalStandard.text-embedding-ada-002,30'
     ]
   }
 })
@@ -55,10 +55,10 @@ param aiDeploymentsLocation string
 param deploymentType string = 'GlobalStandard'
 
 @description('Name of the GPT model to deploy:')
-param gptModelName string = 'gpt-4.1'
+param gptModelName string = 'gpt-4o'
 
 @description('Version of the GPT model to deploy:')
-param gptModelVersion string = '2025-04-14'
+param gptModelVersion string = '2024-08-06'
 
 @description('API version for Azure OpenAI service. This should be a valid API version supported by the service.')
 param azureOpenaiAPIVersion string = '2025-01-01-preview'
@@ -70,7 +70,7 @@ param azureAiAgentApiVersion string = '2025-05-01'
 @description('Capacity of the GPT deployment:')
 // You can increase this, but capacity is limited per model/region, so you will get errors if you go over
 // https://learn.microsoft.com/en-us/azure/ai-services/openai/quotas-limits
-param gptDeploymentCapacity int = 150
+param gptDeploymentCapacity int = 30
 
 @minLength(1)
 @description('Name of the Text Embedding model to deploy:')
@@ -79,7 +79,7 @@ param embeddingModel string = 'text-embedding-ada-002'
 var abbrs = loadJsonContent('./abbreviations.json')
 @minValue(10)
 @description('Capacity of the Embedding Model deployment')
-param embeddingDeploymentCapacity int = 80
+param embeddingDeploymentCapacity int = 30
 
 @description('Image tag for the App Service container. Default is "latest".')
 param imageTag string = 'latest'

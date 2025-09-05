@@ -1,0 +1,70 @@
+.container {
+  padding: 16px;
+  background-color: #f8f9fa;
+  border-radius: 8px;
+  margin-bottom: 16px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.selectorSection {
+  min-width: 200px;
+}
+
+.label {
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: #323130;
+}
+
+.dropdown {
+  min-width: 200px;
+}
+
+.previewButton {
+  height: 32px;
+}
+
+.exportButton {
+  height: 32px;
+  font-weight: 600;
+}
+
+.previewContainer {
+  padding: 24px;
+  background-color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid #e1e5e9;
+}
+
+.previewHeader {
+  margin-bottom: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #e1e5e9;
+}
+
+.stylePreview {
+  margin-bottom: 24px;
+  padding: 16px;
+  background-color: #fafbfc;
+  border-radius: 4px;
+  border-left: 4px solid #0078d4;
+}
+
+.colorScheme {
+  padding-top: 16px;
+  border-top: 1px solid #e1e5e9;
+}
+
+.colorSwatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+}
+
+.colorSwatch:hover {
+  transform: scale(1.1);
+  transition: transform 0.2s ease;
+}

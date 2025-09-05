@@ -67,12 +67,22 @@ export type ChatResponse = {
 
 export type ConversationRequest = {
   messages: ChatMessage[]
+  uploadedDocuments?: {
+    high: { id: string; name: string; content: string }[]
+    medium: { id: string; name: string; content: string }[]
+    low: { id: string; name: string; content: string }[]
+  }
 }
 
 export type Section = {
   title: string
   content: string
   description: string
+  diagram?: {
+    syntax: string
+    type: string
+    visible: boolean
+  }
 }
 
 export type DraftedDocument = {
@@ -83,6 +93,17 @@ export type DraftedDocument = {
 export type SectionGenerateRequest = {
   sectionTitle: string
   sectionDescription: string
+  uploadedDocuments?: {
+    high: { id: string; name: string; content: string }[]
+    medium: { id: string; name: string; content: string }[]
+    low: { id: string; name: string; content: string }[]
+  }
+}
+
+export type DiagramGenerateRequest = {
+  sectionTitle: string
+  sectionDescription: string
+  sectionContent?: string
 }
 
 export type UserInfo = {

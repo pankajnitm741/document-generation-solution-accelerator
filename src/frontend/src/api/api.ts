@@ -5,6 +5,7 @@ import {
   Conversation,
   ConversationRequest,
   SectionGenerateRequest,
+  DiagramGenerateRequest,
   CosmosDBHealth,
   CosmosDBStatus,
   UserInfo,
@@ -23,7 +24,8 @@ export async function conversationApi(
     },
     body: JSON.stringify({
       messages: options.messages,
-      chat_type: chatType
+      chat_type: chatType,
+      uploaded_documents: options.uploadedDocuments
     }),
     signal: abortSignal
   })
@@ -370,7 +372,8 @@ export const historyMessageFeedback = async (messageId: string, feedback: string
 export const sectionGenerate = async (options: SectionGenerateRequest): Promise<Response> => {
   let body = JSON.stringify({
     sectionTitle: options.sectionTitle,
-    sectionDescription: options.sectionDescription
+    sectionDescription: options.sectionDescription,
+    uploadedDocuments: options.uploadedDocuments
   })
 
   const response = await fetch('/section/generate', {
@@ -387,6 +390,33 @@ export const sectionGenerate = async (options: SectionGenerateRequest): Promise<
       console.error('There was an issue fetching your data.')
       return new Response(
         JSON.stringify({ section_content: 'There was an issue fetching your data. Please try again.' })
+      )
+    })
+
+  return response
+}
+
+export const diagramGenerate = async (options: DiagramGenerateRequest): Promise<Response> => {
+  let body = JSON.stringify({
+    sectionTitle: options.sectionTitle,
+    sectionDescription: options.sectionDescription,
+    sectionContent: options.sectionContent
+  })
+
+  const response = await fetch('/section/generate-diagram', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: body
+  })
+    .then(res => {
+      return res
+    })
+    .catch(_err => {
+      console.error('There was an issue generating diagram.')
+      return new Response(
+        JSON.stringify({ diagram_syntax: 'graph TD\n    A[Error] --> B[Please try again]' })
       )
     })
 

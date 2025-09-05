@@ -46,6 +46,8 @@ import { useBoolean } from '@fluentui/react-hooks';
 import { CitationPanel } from './Components/CitationPanel'
 import { AuthNotConfigure } from './Components/AuthNotConfigure'
 import { ChatMessageContainer } from './Components/ChatMessageContainer';
+import { DocumentUpload } from '../../components/DocumentUpload/DocumentUpload';
+import { DocumentUploadService, UploadedDocument } from '../../services/DocumentUploadService';
 import { parseErrorMessage, cleanJSON } from '../../helpers/helpers';
 
 
@@ -123,6 +125,8 @@ const Chat = ({ type = ChatType.Browse }: Props) => {
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [modalUrl, setModalUrl] = useState('');
   const [finalMessages, setFinalMessages] = useState<ChatMessage[]>([])
+  const [uploadedDocuments, setUploadedDocuments] = useState<UploadedDocument[]>([])
+  const [showDocumentPanel, setShowDocumentPanel] = useState<boolean>(false)
   if (!appStateContext || !appStateContext.state) {
     console.error("AppStateContext is undefined. Ensure AppProvider wraps this component.");
     return null; // Prevents execution if context is missing
@@ -187,6 +191,15 @@ const Chat = ({ type = ChatType.Browse }: Props) => {
     }, 500)
   }
 
+  // Document upload handlers
+  const handleDocumentsChange = (documents: UploadedDocument[]) => {
+    setUploadedDocuments(documents)
+  }
+
+  const toggleDocumentPanel = () => {
+    setShowDocumentPanel(!showDocumentPanel)
+  }
+
   useEffect(() => {
     setIsLoading(appStateContext?.state.chatHistoryLoadingState === ChatHistoryLoadingState.Loading)
   }, [appStateContext?.state.chatHistoryLoadingState])
@@ -246,7 +259,7 @@ const Chat = ({ type = ChatType.Browse }: Props) => {
         }))
 
         const draftedTemplate: DraftedDocument = {
-          title: 'Enter a draft document title',
+          title: jsonObject.title || 'Document Draft', // Use AI-generated title or fallback
           sections: sections
         }
 
@@ -325,8 +338,18 @@ const Chat = ({ type = ChatType.Browse }: Props) => {
     appStateContext?.dispatch({ type: 'UPDATE_CURRENT_CHAT', payload: conversation })
     setMessages(conversation.messages)
 
+    // Prepare uploaded documents context
+    const highPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'high' && doc.status === 'ready');
+    const mediumPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'medium' && doc.status === 'ready');
+    const lowPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'low' && doc.status === 'ready');
+
     const request: ConversationRequest = {
-      messages: [...conversation.messages.filter(answer => answer.role !== ERROR)]
+      messages: [...conversation.messages.filter(answer => answer.role !== ERROR)],
+      uploadedDocuments: {
+        high: highPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' })),
+        medium: mediumPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' })),
+        low: lowPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' }))
+      }
     }
 
     let result = {} as ChatResponse
@@ -448,13 +471,34 @@ const Chat = ({ type = ChatType.Browse }: Props) => {
         return
       } else {
         conversation.messages.push(userMessage)
+        
+        // Prepare uploaded documents context
+        const highPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'high' && doc.status === 'ready');
+        const mediumPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'medium' && doc.status === 'ready');
+        const lowPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'low' && doc.status === 'ready');
+        
         request = {
-          messages: [...conversation.messages.filter(answer => answer.role !== ERROR)]
+          messages: [...conversation.messages.filter(answer => answer.role !== ERROR)],
+          uploadedDocuments: {
+            high: highPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' })),
+            medium: mediumPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' })),
+            low: lowPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' }))
+          }
         }
       }
     } else {
+      // Prepare uploaded documents context for new conversation
+      const highPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'high' && doc.status === 'ready');
+      const mediumPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'medium' && doc.status === 'ready');
+      const lowPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'low' && doc.status === 'ready');
+      
       request = {
-        messages: [userMessage].filter(answer => answer.role !== ERROR)
+        messages: [userMessage].filter(answer => answer.role !== ERROR),
+        uploadedDocuments: {
+          high: highPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' })),
+          medium: mediumPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' })),
+          low: lowPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' }))
+        }
       }
       setMessages(request.messages)
     }
@@ -916,6 +960,30 @@ const Chat = ({ type = ChatType.Browse }: Props) => {
                     },
                     root: {
                       color: '#FFFFFF',
+                      background: uploadedDocuments.length > 0 ? '#107c10' : '#0F6CBD'
+                    },
+                    rootDisabled: {
+                      background: '#F0F0F0'
+                    }
+                  }}
+                  className={styles.documentUploadIcon}
+                  iconProps={{ iconName: 'CloudUpload' }}
+                  onClick={toggleDocumentPanel}
+                  disabled={false}
+                  aria-label={`document upload button - ${uploadedDocuments.length} documents uploaded`}
+                  text={uploadedDocuments.length > 0 ? `${uploadedDocuments.length}` : undefined}
+                />
+                <CommandBarButton
+                  role="button"
+                  styles={{
+                    icon: {
+                      color: '#FFFFFF'
+                    },
+                    iconDisabled: {
+                      color: '#BDBDBD !important'
+                    },
+                    root: {
+                      color: '#FFFFFF',
                       background: '#0F6CBD'
                     },
                     rootDisabled: {
@@ -1005,6 +1073,29 @@ const Chat = ({ type = ChatType.Browse }: Props) => {
                   onClick={() => setIsIntentsPanelOpen(false)}
                 />
               </Stack>
+            </Stack.Item>
+          )}
+          {/* Document Upload Panel */}
+          {showDocumentPanel && (
+            <Stack.Item className={styles.citationPanel} tabIndex={0} role="tabpanel" aria-label="Document Upload Panel">
+              <Stack
+                aria-label="Document Upload Panel Header Container"
+                horizontal
+                className={styles.citationPanelHeaderContainer}
+                horizontalAlign="space-between"
+                verticalAlign="center">
+                <span aria-label="Upload Documents" className={styles.citationPanelHeader}>
+                  Upload Documents
+                </span>
+                <IconButton
+                  iconProps={{ iconName: 'Cancel' }}
+                  aria-label="Close document upload panel"
+                  onClick={toggleDocumentPanel}
+                />
+              </Stack>
+              <div className={styles.citationPanelContent}>
+                <DocumentUpload onDocumentsChange={handleDocumentsChange} maxDocuments={10} />
+              </div>
             </Stack.Item>
           )}
           {appStateContext?.state.isChatHistoryOpen &&

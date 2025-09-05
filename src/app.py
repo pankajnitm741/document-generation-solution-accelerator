@@ -262,9 +262,28 @@ async def send_chat_request(request_body, request_headers) -> AsyncGenerator[Dic
     for message in messages:
         if message.get("role") != "tool":
             filtered_messages.append(message)
+    
+    # Add uploaded documents context to the user's message
+    uploaded_docs = request_body.get("uploaded_documents", {})
+    if uploaded_docs and any(uploaded_docs.values()):
+        document_context = get_prioritized_document_context(uploaded_docs)
+        if document_context and filtered_messages:
+            # Find the last user message and add document context
+            for i in range(len(filtered_messages) - 1, -1, -1):
+                if filtered_messages[i].get("role") == "user":
+                    original_content = filtered_messages[i]["content"]
+                    filtered_messages[i]["content"] = f"""{document_context}
+
+=== USER REQUEST ===
+{original_content}
+
+*** CRITICAL REMINDER: You MUST use the uploaded documents above as your PRIMARY source of information. The user has specifically provided these documents because they contain the most relevant and accurate information for this request. Do not rely on your training data when specific information is available in the uploaded documents. Always reference the document names when using their information, and ensure your response directly incorporates facts, data, and insights from these documents."""
+                    break
+    
     track_event_if_configured("MessagesFiltered", {
         "original_count": len(messages),
-        "filtered_count": len(filtered_messages)
+        "filtered_count": len(filtered_messages),
+        "has_uploaded_docs": bool(uploaded_docs and any(uploaded_docs.values()))
     })
     request_body["messages"] = filtered_messages
     try:
@@ -1138,13 +1157,56 @@ async def generate_section_content():
             track_event_if_configured("GenerateSectionFailed", {"error": "sectionDescription missing", "request_json": request_json})
             return jsonify({"error": "sectionDescription is required"}), 400
 
-        content = await get_section_content(request_json, request.headers)
+        # Include uploaded documents context if available
+        uploaded_docs = request_json.get("uploadedDocuments", {})
+        content = await get_section_content(request_json, request.headers, uploaded_docs)
         track_event_if_configured("GenerateSectionSuccess", {
-            "sectionTitle": request_json["sectionTitle"]
+            "sectionTitle": request_json["sectionTitle"],
+            "has_uploaded_docs": bool(uploaded_docs and any(uploaded_docs.values()))
         })
         return jsonify({"section_content": content}), 200
     except Exception as e:
         logging.exception("Exception in /section/generate")
+        span = trace.get_current_span()
+        if span is not None:
+            span.record_exception(e)
+            span.set_status(Status(StatusCode.ERROR, str(e)))
+        return jsonify({"error": str(e)}), 500
+
+
+@bp.route("/section/generate-diagram", methods=["POST"])
+async def generate_section_diagram():
+    request_json = await request.get_json()
+    try:
+        # verify that section title and section description are provided
+        if "sectionTitle" not in request_json:
+            track_event_if_configured("GenerateDiagramFailed", {"error": "sectionTitle missing", "request_json": request_json})
+            return jsonify({"error": "sectionTitle is required"}), 400
+
+        if "sectionDescription" not in request_json:
+            track_event_if_configured("GenerateDiagramFailed", {"error": "sectionDescription missing", "request_json": request_json})
+            return jsonify({"error": "sectionDescription is required"}), 400
+
+        # Include section content if available for better diagram generation
+        section_content = request_json.get("sectionContent", "")
+        diagram_result = await get_section_diagram(request_json, request.headers, section_content)
+        
+        if isinstance(diagram_result, dict):
+            track_event_if_configured("GenerateDiagramSuccess", {
+                "sectionTitle": request_json["sectionTitle"],
+                "diagramType": diagram_result.get("diagram_type", "unknown"),
+                "has_content": bool(section_content)
+            })
+            return jsonify(diagram_result), 200
+        else:
+            # Backward compatibility
+            track_event_if_configured("GenerateDiagramSuccess", {
+                "sectionTitle": request_json["sectionTitle"],
+                "has_content": bool(section_content)
+            })
+            return jsonify({"diagram_syntax": diagram_result}), 200
+    except Exception as e:
+        logging.exception("Exception in /section/generate-diagram")
         span = trace.get_current_span()
         if span is not None:
             span.record_exception(e)
@@ -1244,10 +1306,32 @@ async def generate_title(conversation_messages):
         return messages[-2]["content"]
 
 
-async def get_section_content(request_body, request_headers):
-    user_prompt = f"""sectionTitle: {request_body['sectionTitle']}
-    sectionDescription: {request_body['sectionDescription']}
-    """
+async def get_section_content(request_body, request_headers, uploaded_docs=None):
+    # Create the prompt with uploaded documents context if available
+    document_context = ""
+    if uploaded_docs and any(uploaded_docs.values()):
+        document_context = get_prioritized_document_context(uploaded_docs)
+        document_context = f"\n\n{document_context}\n\n"
+    
+    critical_instructions = ""
+    if document_context:
+        critical_instructions = """*** CRITICAL INSTRUCTIONS:
+- You MUST prioritize information from the uploaded documents above when generating content for this section
+- Extract specific facts, data, statistics, examples, and insights from the provided documents
+- Do NOT generate generic content when specific information is available in the documents
+- Reference the document names when using their information
+- Ensure the section content directly incorporates information from the uploaded documents
+- If the uploaded documents contain contradictory information to your training data, prioritize the uploaded documents"""
+    
+    user_prompt = f"""{document_context}*** SECTION GENERATION REQUEST:
+
+Section Title: {request_body['sectionTitle']}
+Section Description: {request_body['sectionDescription']}
+
+{critical_instructions}
+
+Generate comprehensive, detailed section content that fully utilizes the provided reference materials."""
+    
     messages = []
     messages.append({"role": "user", "content": user_prompt})
 
@@ -1316,6 +1400,315 @@ async def get_section_content(request_body, request_headers):
             await section_project_client.agents.threads.delete(thread_id=thread.id)
 
     return response_text
+
+
+async def get_section_diagram(request_body, request_headers, section_content=""):
+    # Create the prompt for diagram generation - incorporating system instructions into user message
+    section_title = request_body['sectionTitle']
+    section_description = request_body['sectionDescription']
+    
+    # Check if this section type should have a diagram
+    title_lower = section_title.lower()
+    non_diagram_sections = ['title', 'abstract', 'summary', 'conclusion', 'references', 'bibliography', 'acknowledgments', 'appendix']
+    
+    if any(keyword in title_lower for keyword in non_diagram_sections):
+        return {
+            "diagram_syntax": "",
+            "diagram_type": "none",
+            "message": "This section type typically doesn't benefit from visual diagrams"
+        }
+    
+    user_prompt = f"""{app_settings.azure_openai.generate_diagram_prompt}
+
+Generate a Mermaid diagram for the following section:
+    
+Section Title: {section_title}
+Section Description: {section_description}
+{f"Section Content: {section_content}" if section_content else ""}
+    
+Analyze the content and choose the most appropriate diagram type. Return ONLY the Mermaid syntax without any additional text or markdown formatting.
+"""
+    
+    messages = []
+    messages.append({"role": "user", "content": user_prompt})
+
+    request_body["messages"] = messages
+    thread = None
+    response_text = ""
+    diagram_type = "flowchart"  # default
+
+    try:
+        # Use Foundry SDK for diagram generation
+        track_event_if_configured("Foundry_sdk_for_diagram", {"status": "success"})
+        # Create section agent if not already created (reusing section agent for diagram generation)
+        if getattr(app, "section_agent", None) is None:
+            app.section_agent = await SectionAgentFactory.get_agent()
+
+        section_agent_data = app.section_agent
+        section_project_client = section_agent_data["client"]
+        section_agent = section_agent_data["agent"]
+
+        thread = await section_project_client.agents.threads.create()
+
+        for msg in request_body["messages"]:
+            if not msg or "role" not in msg or "content" not in msg:
+                continue  # skip malformed messages
+
+            if msg["role"] != "tool":
+                await section_project_client.agents.messages.create(
+                    thread_id=thread.id,
+                    role=msg["role"],
+                    content=msg["content"],
+                )
+
+        run = await section_project_client.agents.runs.create_and_process(
+            thread_id=thread.id,
+            agent_id=section_agent.id,
+            tool_choice={"type": "azure_ai_search"}
+        )
+        if run.status == "failed":
+            print(f"Diagram run failed: {run.last_error}", flush=True)
+            raise Exception
+        else:
+            message = (
+                await section_project_client.agents.messages.get_last_message_text_by_role(
+                    thread_id=thread.id, role=MessageRole.AGENT
+                )
+            )
+            if message:
+                response_text = message.text.value
+                # Clean up any markdown formatting or extra text
+                response_text = response_text.strip()
+                
+                # Extract diagram type from syntax
+                first_line = response_text.split('\n')[0].strip()
+                if 'flowchart' in first_line:
+                    diagram_type = 'flowchart'
+                elif 'sequenceDiagram' in first_line:
+                    diagram_type = 'sequence'
+                elif 'classDiagram' in first_line:
+                    diagram_type = 'class'
+                elif 'pie' in first_line:
+                    diagram_type = 'pie'
+                elif 'gitgraph' in first_line:
+                    diagram_type = 'gitgraph'
+                elif 'mindmap' in first_line:
+                    diagram_type = 'mindmap'
+                elif 'timeline' in first_line:
+                    diagram_type = 'timeline'
+                elif 'graph' in first_line:
+                    diagram_type = 'graph'
+                
+        track_event_if_configured("DiagramGenerated", {
+            "sectionTitle": request_body["sectionTitle"],
+            "diagramType": diagram_type
+        })
+        
+        return {
+            "diagram_syntax": response_text,
+            "diagram_type": diagram_type
+        }
+
+    except Exception as e:
+        logging.exception("Exception in get_section_diagram")
+        print(f"Exception in get_section_diagram: {e}", flush=True)
+        span = trace.get_current_span()
+        if span is not None:
+            span.record_exception(e)
+            span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise e
+
+    except Exception as e:
+        logging.exception("Exception in get_section_diagram")
+        print(f"Exception in get_section_diagram: {e}", flush=True)
+        span = trace.get_current_span()
+        if span is not None:
+            span.record_exception(e)
+            span.set_status(Status(StatusCode.ERROR, str(e)))
+        raise e
+
+    finally:
+        if thread:
+            print("Deleting diagram thread", flush=True)
+            await section_project_client.agents.threads.delete(thread_id=thread.id)
+
+    return response_text
+
+
+# Document Upload Storage (in production, use a proper database)
+uploaded_documents = {}
+
+
+@bp.route("/api/documents/upload", methods=["POST"])
+async def upload_document():
+    """Upload and process user documents for content generation priority"""
+    try:
+        logging.info("Document upload request received")
+        
+        form = await request.form
+        files = await request.files
+        
+        logging.info(f"Form data: {dict(form)}")
+        logging.info(f"Files: {list(files.keys())}")
+        
+        if 'file' not in files:
+            logging.error("No file provided in request")
+            return jsonify({"error": "No file provided"}), 400
+            
+        file = files['file']
+        if file.filename == '':
+            logging.error("No file selected")
+            return jsonify({"error": "No file selected"}), 400
+            
+        document_id = form.get('documentId', str(uuid.uuid4()))
+        priority = form.get('priority', 'medium')
+        
+        logging.info(f"Processing file: {file.filename}, type: {file.content_type}, priority: {priority}")
+        
+        # Read file content
+        file_content = file.read()
+        
+        logging.info(f"File content length: {len(file_content)} bytes")
+        
+        # Extract text based on file type
+        extracted_text = ""
+        if file.content_type == 'text/plain':
+            extracted_text = file_content.decode('utf-8')
+        elif file.content_type == 'text/markdown':
+            extracted_text = file_content.decode('utf-8')
+        elif file.content_type == 'application/pdf':
+            # For PDF files, you would use a library like PyPDF2 or pdfplumber
+            # For now, we'll just store the filename as a placeholder
+            extracted_text = f"[PDF Content: {file.filename}]"
+        elif file.content_type in ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/msword']:
+            # For Word files, you would use python-docx
+            # For now, we'll just store the filename as a placeholder
+            extracted_text = f"[Word Document Content: {file.filename}]"
+        else:
+            extracted_text = f"[Unsupported file type: {file.content_type}]"
+        
+        # Store document
+        uploaded_documents[document_id] = {
+            'id': document_id,
+            'name': file.filename,
+            'content': extracted_text,
+            'priority': priority,
+            'size': len(file_content),
+            'type': file.content_type,
+            'upload_date': str(uuid.uuid4())  # Using uuid as timestamp placeholder
+        }
+        
+        logging.info(f"Document uploaded successfully: {file.filename} ({priority} priority)")
+        
+        return jsonify({
+            "success": True,
+            "documentId": document_id,
+            "extractedText": extracted_text[:500] + "..." if len(extracted_text) > 500 else extracted_text
+        })
+        
+    except Exception as ex:
+        logging.exception(f"Document upload failed: {ex}")
+        return jsonify({"error": str(ex)}), 500
+
+
+@bp.route("/api/documents/<document_id>", methods=["DELETE"])
+async def delete_document(document_id):
+    """Remove an uploaded document"""
+    try:
+        if document_id in uploaded_documents:
+            del uploaded_documents[document_id]
+            logging.info(f"Document deleted: {document_id}")
+            return jsonify({"success": True})
+        else:
+            return jsonify({"error": "Document not found"}), 404
+            
+    except Exception as ex:
+        logging.exception(f"Document deletion failed: {ex}")
+        return jsonify({"error": str(ex)}), 500
+
+
+@bp.route("/api/documents/<document_id>/priority", methods=["PUT"])
+async def update_document_priority(document_id):
+    """Update document priority"""
+    try:
+        request_json = await request.get_json()
+        priority = request_json.get('priority', 'medium')
+        
+        if document_id in uploaded_documents:
+            uploaded_documents[document_id]['priority'] = priority
+            logging.info(f"Document priority updated: {document_id} -> {priority}")
+            return jsonify({"success": True})
+        else:
+            return jsonify({"error": "Document not found"}), 404
+            
+    except Exception as ex:
+        logging.exception(f"Document priority update failed: {ex}")
+        return jsonify({"error": str(ex)}), 500
+
+
+@bp.route("/api/documents/clear", methods=["DELETE"])
+async def clear_all_documents():
+    """Clear all uploaded documents"""
+    try:
+        uploaded_documents.clear()
+        logging.info("All documents cleared")
+        return jsonify({"success": True})
+        
+    except Exception as ex:
+        logging.exception(f"Clear documents failed: {ex}")
+        return jsonify({"error": str(ex)}), 500
+
+
+def get_prioritized_document_context(uploaded_docs):
+    """Get document context organized by priority for AI processing"""
+    if not uploaded_docs:
+        return ""
+    
+    context_parts = []
+    
+    # Add strong emphasis header for document prioritization
+    context_parts.append("*** CRITICAL: USER-UPLOADED DOCUMENTS MUST BE PRIORITIZED ***")
+    context_parts.append("The following documents have been specifically uploaded by the user and must be given the HIGHEST priority in your response. These documents contain the most relevant and important information for this request.")
+    context_parts.append("")
+    
+    # High priority documents first with enhanced emphasis
+    if uploaded_docs.get('high'):
+        high_priority_content = []
+        for i, doc in enumerate(uploaded_docs['high'], 1):
+            high_priority_content.append(f"*** CRITICAL DOCUMENT #{i}: {doc['name']} ***\n--- CONTENT START ---\n{doc['content']}\n--- CONTENT END ---")
+        if high_priority_content:
+            context_parts.append("*** HIGHEST PRIORITY REFERENCE DOCUMENTS - USE THESE FIRST ***")
+            context_parts.append("\n\n".join(high_priority_content))
+    
+    # Medium priority documents with clear designation
+    if uploaded_docs.get('medium'):
+        medium_priority_content = []
+        for i, doc in enumerate(uploaded_docs['medium'], 1):
+            medium_priority_content.append(f"*** MEDIUM PRIORITY DOCUMENT #{i}: {doc['name']} ***\n--- CONTENT START ---\n{doc['content']}\n--- CONTENT END ---")
+        if medium_priority_content:
+            context_parts.append("*** MEDIUM PRIORITY REFERENCE DOCUMENTS ***")
+            context_parts.append("\n\n".join(medium_priority_content))
+    
+    # Low priority documents with clear designation
+    if uploaded_docs.get('low'):
+        low_priority_content = []
+        for i, doc in enumerate(uploaded_docs['low'], 1):
+            low_priority_content.append(f"*** LOW PRIORITY DOCUMENT #{i}: {doc['name']} ***\n--- CONTENT START ---\n{doc['content']}\n--- CONTENT END ---")
+        if low_priority_content:
+            context_parts.append("*** LOW PRIORITY REFERENCE DOCUMENTS ***")
+            context_parts.append("\n\n".join(low_priority_content))
+    
+    # Add explicit instructions for AI behavior
+    context_parts.append("")
+    context_parts.append("*** MANDATORY INSTRUCTIONS FOR AI:")
+    context_parts.append("1. ALWAYS prioritize information from the uploaded documents above")
+    context_parts.append("2. When generating content, extract and use specific details, facts, and data from these documents")
+    context_parts.append("3. If the user's request conflicts with document content, prioritize the document content")
+    context_parts.append("4. Include specific references to document names when using their information")
+    context_parts.append("5. Do NOT generate generic content when specific information is available in the documents")
+    context_parts.append("")
+    
+    return "\n\n".join(context_parts)
 
 
 app = create_app()

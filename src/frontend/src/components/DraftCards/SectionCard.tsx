@@ -1,7 +1,7 @@
 import React, { useContext, useEffect, useState } from 'react'
 import { Stack } from '@fluentui/react'
 import { AppStateContext } from '../../state/AppProvider'
-import { sectionGenerate, SectionGenerateRequest } from '../../api'
+import { sectionGenerate, SectionGenerateRequest, diagramGenerate, DiagramGenerateRequest } from '../../api'
 import { Section } from '../../api/models'
 import { Spinner } from '@fluentui/react'
 import GenerateIcon from '../../assets/Generate.svg'
@@ -9,6 +9,8 @@ import type { PopoverProps } from '@fluentui/react-components'
 import { Dismiss16Regular } from '@fluentui/react-icons'
 import { Textarea, makeStyles, Text, Popover, PopoverSurface, PopoverTrigger, Button } from '@fluentui/react-components'
 import { useLocation } from 'react-router-dom'
+import { DocumentUploadService, UploadedDocument } from '../../services/DocumentUploadService'
+import { DiagramViewer } from '../DiagramViewer'
 
 interface SectionCardProps {
   sectionIdx: number
@@ -115,10 +117,16 @@ const SectionCard = ({ sectionIdx  }: SectionCardProps) => {
   const location = useLocation()
   const classes = useStyles()
   const [isLoading, setIsLoading] = useState(false)
+  const [documentsUsed, setDocumentsUsed] = useState<{high: number, medium: number, low: number} | null>(null)
   const [isPopoverOpen, setIsPopoverOpen] = useState(false)
   const appStateContext = useContext(AppStateContext)
   const [charCount, setCharCount] = useState(0)
   const [isManuallyCleared, setIsManuallyCleared] = useState(false)
+  const [diagramSyntax, setDiagramSyntax] = useState<string>('')
+  const [diagramType, setDiagramType] = useState<string>('')
+  const [isDiagramLoading, setIsDiagramLoading] = useState(false)
+  const [showDiagram, setShowDiagram] = useState(false)
+  const [hasDiagram, setHasDiagram] = useState(false)
 
   if (!appStateContext) {
     throw new Error('useAppState must be used within a AppStateProvider')
@@ -133,6 +141,23 @@ const SectionCard = ({ sectionIdx  }: SectionCardProps) => {
   const sectionDescription = section.description
   const sectionContent = section.content
   const sectionCharacterLimit = 2000
+
+  // Check if this section should have diagram generation available
+  const shouldAllowDiagrams = () => {
+    const titleLower = sectionTitle.toLowerCase()
+    const nonDiagramSections = ['title', 'abstract', 'summary', 'conclusion', 'references', 'bibliography', 'acknowledgments', 'appendix']
+    return !nonDiagramSections.some(keyword => titleLower.includes(keyword))
+  }
+
+  // Load existing diagram data from section state
+  useEffect(() => {
+    if (section.diagram) {
+      setDiagramSyntax(section.diagram.syntax)
+      setDiagramType(section.diagram.type)
+      setHasDiagram(true)
+      setShowDiagram(section.diagram.visible)
+    }
+  }, [section.diagram])
 
   useEffect(() => {
     setCharCount(sectionContent.length)
@@ -157,7 +182,35 @@ const SectionCard = ({ sectionIdx  }: SectionCardProps) => {
   async function fetchSectionContent(sectionTitle: string, sectionDescription: string , isReqFrom = '') {
     setIsLoading(true)
     
-    const sectionGenerateRequest: SectionGenerateRequest = { sectionTitle, sectionDescription }
+    // Get uploaded documents and organize by priority
+    const uploadedDocuments = DocumentUploadService.getUploadedDocuments();
+    const highPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'high' && doc.status === 'ready');
+    const mediumPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'medium' && doc.status === 'ready');
+    const lowPriorityDocs = uploadedDocuments.filter(doc => doc.priority === 'low' && doc.status === 'ready');
+    
+    const hasUploadedDocs = highPriorityDocs.length > 0 || mediumPriorityDocs.length > 0 || lowPriorityDocs.length > 0;
+    
+    const sectionGenerateRequest: SectionGenerateRequest = { 
+      sectionTitle, 
+      sectionDescription,
+      uploadedDocuments: {
+        high: highPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' })),
+        medium: mediumPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' })),
+        low: lowPriorityDocs.map(doc => ({ id: doc.id, name: doc.name, content: doc.content || '' }))
+      }
+    }
+
+    // Log document usage for user feedback
+    if (hasUploadedDocs) {
+      console.log(`*** Generating section "${sectionTitle}" using ${highPriorityDocs.length} high, ${mediumPriorityDocs.length} medium, and ${lowPriorityDocs.length} low priority documents`);
+      setDocumentsUsed({
+        high: highPriorityDocs.length,
+        medium: mediumPriorityDocs.length,
+        low: lowPriorityDocs.length
+      });
+    } else {
+      setDocumentsUsed(null);
+    }
 
     const response = await sectionGenerate(sectionGenerateRequest)
     const responseBody = await response.json()
@@ -191,6 +244,7 @@ const SectionCard = ({ sectionIdx  }: SectionCardProps) => {
   
       setCharCount(content.length)
       setIsLoading(false)
+      setDocumentsUsed(null) // Clear document usage indicator
       appStateContext?.dispatch({ type: 'REMOVED_FAILED_SECTION', payload: {section : updatedSection} })
 
       appStateContext?.dispatch({ type: 'UPDATE_IS_LOADED_SECTIONS', payload: {section : updatedSection} })
@@ -201,6 +255,73 @@ const SectionCard = ({ sectionIdx  }: SectionCardProps) => {
     }
 
     
+  }
+
+  async function generateDiagram() {
+    setIsDiagramLoading(true)
+    
+    try {
+      const diagramRequest: DiagramGenerateRequest = {
+        sectionTitle,
+        sectionDescription,
+        sectionContent: sectionContent || undefined
+      }
+      
+      const response = await diagramGenerate(diagramRequest)
+      const responseBody = await response.json()
+      
+      if (response.ok && responseBody.diagram_syntax) {
+        setDiagramSyntax(responseBody.diagram_syntax)
+        setDiagramType(responseBody.diagram_type || 'flowchart')
+        setHasDiagram(true)
+        
+        // Update the section in state with diagram data
+        const updatedSection: Section = {
+          title: sectionTitle,
+          content: sectionContent,
+          description: sectionDescription,
+          diagram: {
+            syntax: responseBody.diagram_syntax,
+            type: responseBody.diagram_type || 'flowchart',
+            visible: true
+          }
+        }
+        appStateContext?.dispatch({ 
+          type: 'UPDATE_SECTION', 
+          payload: { sectionIdx: sectionIdx, section: updatedSection } 
+        })
+        
+        setShowDiagram(true)
+      } else if (responseBody.message) {
+        console.log('Diagram not generated:', responseBody.message)
+        // Section doesn't need a diagram
+      } else {
+        console.error('Failed to generate diagram:', responseBody.error)
+      }
+    } catch (error) {
+      console.error('Error generating diagram:', error)
+    } finally {
+      setIsDiagramLoading(false)
+    }
+  }
+
+  const toggleDiagramVisibility = () => {
+    setShowDiagram(!showDiagram)
+    if (section && section.diagram) {
+      const updatedSection: Section = {
+        title: sectionTitle,
+        content: sectionContent,
+        description: sectionDescription,
+        diagram: {
+          ...section.diagram,
+          visible: !showDiagram
+        }
+      }
+      appStateContext?.dispatch({ 
+        type: 'UPDATE_SECTION', 
+        payload: { sectionIdx: sectionIdx, section: updatedSection } 
+      })
+    }
   }
 
 
@@ -277,7 +398,18 @@ const SectionCard = ({ sectionIdx  }: SectionCardProps) => {
       </Stack>
 
       <Stack verticalAlign="center" horizontalAlign="center" className={classes.sectionContentContainer}>
-        {(isLoading && <Spinner id='section-card-spinner' />) || (
+        {(isLoading && (
+          <Stack horizontalAlign="center" tokens={{ childrenGap: 8 }}>
+            <Spinner id='section-card-spinner' />
+            {documentsUsed && (
+              <div style={{ color: '#0078d4', fontWeight: 600, textAlign: 'center', fontSize: '12px' }}>
+                *** Using uploaded documents: {documentsUsed.high > 0 && `${documentsUsed.high} high priority`}
+                {documentsUsed.medium > 0 && `${documentsUsed.high > 0 ? ', ' : ''}${documentsUsed.medium} medium priority`}
+                {documentsUsed.low > 0 && `${(documentsUsed.high > 0 || documentsUsed.medium > 0) ? ', ' : ''}${documentsUsed.low} low priority`}
+              </div>
+            )}
+          </Stack>
+        )) || (
           <>
             <Textarea
               appearance="outline"
@@ -306,11 +438,49 @@ const SectionCard = ({ sectionIdx  }: SectionCardProps) => {
             />
             <Stack horizontal horizontalAlign="space-between" verticalAlign="center">
               <Text className={classes.disclaimerText}>AI-generated content may be incorrect</Text>
-              <Text className={classes.characterCounter}>{sectionCharacterLimit - charCount} characters remaining</Text>
+              <Stack horizontal tokens={{ childrenGap: 8 }}>
+                {shouldAllowDiagrams() && (
+                  <>
+                    <Button 
+                      appearance="outline" 
+                      size="small"
+                      onClick={generateDiagram}
+                      disabled={isDiagramLoading || !sectionContent.trim()}
+                    >
+                      {isDiagramLoading ? 'Generating...' : hasDiagram ? 'Regenerate Diagram' : 'Generate Diagram'}
+                    </Button>
+                    {hasDiagram && (
+                      <Button 
+                        appearance="outline" 
+                        size="small"
+                        onClick={toggleDiagramVisibility}
+                        disabled={isDiagramLoading}
+                      >
+                        {showDiagram ? 'Hide Diagram' : 'Show Diagram'}
+                      </Button>
+                    )}
+                    {diagramType && hasDiagram && (
+                      <Text style={{ fontSize: '11px', color: '#666', alignSelf: 'center' }}>
+                        ({diagramType})
+                      </Text>
+                    )}
+                  </>
+                )}
+                <Text className={classes.characterCounter}>{sectionCharacterLimit - charCount} characters remaining</Text>
+              </Stack>
             </Stack>
           </>
         )}
       </Stack>
+      
+      {/* Diagram Display */}
+      {showDiagram && diagramSyntax && (
+        <DiagramViewer 
+          syntax={diagramSyntax} 
+          title={`${sectionTitle} - Visual Overview`}
+          type={diagramType}
+        />
+      )}
     </Stack>
   )
 }
